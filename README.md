@@ -25,6 +25,24 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## Development super admin login
+
+With `NODE_ENV=development`, `POST /auth/login` accepts the existing
+`SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` from `.env` without connecting to
+Postgres or running seeds. `SUPER_ADMIN_NAME` supplies the profile name.
+Use the returned `accessToken` as a Bearer token for `GET /auth/me`.
+
+This demo account has the `SUPER_ADMIN` role and the reserved profile ID `0`;
+it is not a database row. Its token uses a separate, nonnumeric subject.
+In development the environment credentials take precedence for this email,
+even when Postgres is available. Restart the app after changing `.env`.
+
+Database connections are initialized on the first database-backed request in
+development. If initialization fails, that request returns `503`; a subsequent
+request retries the connection. Ordinary users and user CRUD still require the
+database. Other environments retain normal database startup and authentication,
+and reject development super admin tokens.
+
 ## Project setup
 
 ```bash

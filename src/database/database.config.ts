@@ -9,11 +9,13 @@ export const getDatabaseOptions = (
 ): DataSourceOptions => ({
   type: 'postgres',
 
+  ...(configService.get<string>('NODE_ENV') === 'development'
+    ? { connectTimeoutMS: 3000 }
+    : {}),
+
   host: configService.getOrThrow<string>('DB_HOST'),
 
-  port: Number(
-    configService.getOrThrow<string>('DB_PORT'),
-  ),
+  port: Number(configService.getOrThrow<string>('DB_PORT')),
 
   username: configService.getOrThrow<string>('DB_USERNAME'),
 
@@ -23,9 +25,7 @@ export const getDatabaseOptions = (
 
   entities: [User],
 
-  migrations: [
-    join(__dirname, 'migrations', '*{.ts,.js}'),
-  ],
+  migrations: [join(__dirname, 'migrations', '*{.ts,.js}')],
 
   synchronize: false,
 

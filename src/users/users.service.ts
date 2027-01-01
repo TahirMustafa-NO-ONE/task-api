@@ -1,16 +1,14 @@
 import {
-    Injectable,
-    ConflictException,
-    BadRequestException,
-    NotFoundException
+  Injectable,
+  ConflictException,
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
 
-import {
-    Repository,
-    QueryFailedError,
-} from 'typeorm';
+import { Repository, QueryFailedError } from 'typeorm';
 
 import * as bcrypt from 'bcrypt';
 
@@ -21,194 +19,191 @@ import { Role } from '../common/enums/role.enum';
 
 @Injectable()
 export class UsersService {
-    constructor(
-        @InjectRepository(User)
-        private readonly usersRepository: Repository<User>,
-    ) { }
+  private databaseInitialization?: Promise<void>;
 
-    async findAll() {
-        const users = await this.usersRepository.find();
+  constructor(
+    @InjectRepository(User)
+    private readonly usersRepository: Repository<User>,
+  ) {}
 
-        return users.map((user) => this.toResponse(user));
+  async findAll() {
+    await this.ensureDatabaseConnection();
+    const users = await this.usersRepository.find();
+
+    return users.map((user) => this.toResponse(user));
+  }
+
+  async findOne(id: number) {
+    this.validateId(id);
+    await this.ensureDatabaseConnection();
+
+    const user = await this.usersRepository.findOneBy({
+      id,
+    });
+
+    if (!user) {
+      throw new NotFoundException(`User with ID ${id} not found`);
     }
 
-    async findOne(id: number) {
-        this.validateId(id);
+    return this.toResponse(user);
+  }
 
-        const user = await this.usersRepository.findOneBy({
-            id,
-        });
+  private validateId(id: number): void {
+    if (!Number.isInteger(id) || id <= 0 || id > 2147483647) {
+      throw new BadRequestException('Invalid user ID');
+    }
+  }
 
-        if (!user) {
-            throw new NotFoundException(
-                `User with ID ${id} not found`,
-            );
-        }
+  async create(createUserDto: CreateUserDto) {
+    await this.ensureDatabaseConnection();
+    const { name, email, password } = createUserDto;
 
-        return this.toResponse(user);
+    const existingUser = await this.usersRepository.findOneBy({ email });
+
+    if (existingUser) {
+      throw new ConflictException('Email is already registered');
     }
 
-    private validateId(id: number): void {
-        if (
-            !Number.isInteger(id) ||
-            id <= 0 ||
-            id > 2147483647
-        ) {
-            throw new BadRequestException('Invalid user ID');
-        }
+    const hashedPassword = await this.hashPassword(password);
+
+    const user = this.usersRepository.create({
+      name,
+      email,
+      password: hashedPassword,
+      role: Role.USER,
+    });
+
+    try {
+      const savedUser = await this.usersRepository.save(user);
+
+      return this.toResponse(savedUser);
+    } catch (error) {
+      this.handleDatabaseError(error);
+    }
+  }
+
+  private async hashPassword(password: string): Promise<string> {
+    if (Buffer.byteLength(password, 'utf8') > 72) {
+      throw new BadRequestException('Password must not exceed 72 bytes');
     }
 
-    async create(createUserDto: CreateUserDto) {
-        const { name, email, password } = createUserDto;
+    return bcrypt.hash(password, 12);
+  }
 
-        const existingUser =
-            await this.usersRepository.findOneBy({ email });
+  async update(id: number, updateUserDto: UpdateUserDto) {
+    this.validateId(id);
+    await this.ensureDatabaseConnection();
 
-        if (existingUser) {
-            throw new ConflictException(
-                'Email is already registered',
-            );
-        }
+    const changes: Partial<User> = {};
 
-        const hashedPassword =
-            await this.hashPassword(password);
-
-        const user = this.usersRepository.create({
-            name,
-            email,
-            password: hashedPassword,
-            role: Role.USER,
-        });
-
-        try {
-            const savedUser =
-                await this.usersRepository.save(user);
-
-            return this.toResponse(savedUser);
-        } catch (error) {
-            this.handleDatabaseError(error);
-        }
+    if (updateUserDto.name !== undefined) {
+      changes.name = updateUserDto.name;
     }
 
-    private async hashPassword(
-        password: string,
-    ): Promise<string> {
-        if (Buffer.byteLength(password, 'utf8') > 72) {
-            throw new BadRequestException(
-                'Password must not exceed 72 bytes',
-            );
-        }
-
-        return bcrypt.hash(password, 12);
+    if (updateUserDto.email !== undefined) {
+      changes.email = updateUserDto.email;
     }
 
-    async update(
-        id: number,
-        updateUserDto: UpdateUserDto,
-    ) {
-        this.validateId(id);
-
-        const changes: Partial<User> = {};
-
-        if (updateUserDto.name !== undefined) {
-            changes.name = updateUserDto.name;
-        }
-
-        if (updateUserDto.email !== undefined) {
-            changes.email = updateUserDto.email;
-        }
-
-        if (updateUserDto.password !== undefined) {
-            changes.password = await this.hashPassword(
-                updateUserDto.password,
-            );
-        }
-
-        if (Object.keys(changes).length === 0) {
-            throw new BadRequestException(
-                'No fields provided for update',
-            );
-        }
-
-        try {
-            const result = await this.usersRepository.update(
-                id,
-                changes,
-            );
-
-            if (result.affected === 0) {
-                throw new NotFoundException(
-                    `User with ID ${id} not found`,
-                );
-            }
-
-            return this.findOne(id);
-        } catch (error) {
-            this.handleDatabaseError(error);
-        }
+    if (updateUserDto.password !== undefined) {
+      changes.password = await this.hashPassword(updateUserDto.password);
     }
 
-    async remove(id: number): Promise<void> {
-        this.validateId(id);
-
-        const result =
-            await this.usersRepository.delete(id);
-
-        if (result.affected === 0) {
-            throw new NotFoundException(
-                `User with ID ${id} not found`,
-            );
-        }
+    if (Object.keys(changes).length === 0) {
+      throw new BadRequestException('No fields provided for update');
     }
 
-    async findByEmailWithPassword(
-        email: string,
-    ): Promise<User | null> {
-        return this.usersRepository
-            .createQueryBuilder('user')
-            .addSelect('user.password')
-            .where('user.email = :email', { email })
-            .getOne();
+    try {
+      const result = await this.usersRepository.update(id, changes);
+
+      if (result.affected === 0) {
+        throw new NotFoundException(`User with ID ${id} not found`);
+      }
+
+      return this.findOne(id);
+    } catch (error) {
+      this.handleDatabaseError(error);
+    }
+  }
+
+  async remove(id: number): Promise<void> {
+    this.validateId(id);
+    await this.ensureDatabaseConnection();
+
+    const result = await this.usersRepository.delete(id);
+
+    if (result.affected === 0) {
+      throw new NotFoundException(`User with ID ${id} not found`);
+    }
+  }
+
+  async findByEmailWithPassword(email: string): Promise<User | null> {
+    await this.ensureDatabaseConnection();
+    return this.usersRepository
+      .createQueryBuilder('user')
+      .addSelect('user.password')
+      .where('user.email = :email', { email })
+      .getOne();
+  }
+
+  async findActiveById(id: number) {
+    await this.ensureDatabaseConnection();
+    const user = await this.usersRepository.findOneBy({
+      id,
+      isActive: true,
+    });
+
+    if (!user) {
+      return null;
     }
 
-    async findActiveById(id: number) {
-        const user = await this.usersRepository.findOneBy({
-            id,
-            isActive: true,
-        });
+    return this.toResponse(user);
+  }
 
-        if (!user) {
-            return null;
-        }
+  private async ensureDatabaseConnection(): Promise<void> {
+    const dataSource = this.usersRepository.manager.connection;
 
-        return this.toResponse(user);
+    if (dataSource.isInitialized) {
+      return;
     }
 
-    private toResponse(user: User) {
-        return {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            role: user.role,
-            isActive: user.isActive,
-            createdAt: user.createdAt,
-            updatedAt: user.updatedAt,
-        };
+    // Share the first connection attempt across concurrent requests.
+    // A later request retries if Postgres was unavailable at startup.
+    this.databaseInitialization ??= dataSource
+      .initialize()
+      .then(() => undefined)
+      .catch(() => {
+        throw new ServiceUnavailableException('Database is unavailable');
+      })
+      .finally(() => {
+        this.databaseInitialization = undefined;
+      });
+
+    await this.databaseInitialization;
+  }
+
+  private toResponse(user: User) {
+    return {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      isActive: user.isActive,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
+  }
+
+  private handleDatabaseError(error: unknown): never {
+    if (error instanceof QueryFailedError) {
+      const driverError = error.driverError as {
+        code?: string;
+      };
+
+      if (driverError.code === '23505') {
+        throw new ConflictException('Email is already registered');
+      }
     }
 
-    private handleDatabaseError(error: unknown): never {
-        if (error instanceof QueryFailedError) {
-            const driverError = error.driverError as {
-                code?: string;
-            };
-
-            if (driverError.code === '23505') {
-                throw new ConflictException(
-                    'Email is already registered',
-                );
-            }
-        }
-
-        throw error;
-    }
+    throw error;
+  }
 }
