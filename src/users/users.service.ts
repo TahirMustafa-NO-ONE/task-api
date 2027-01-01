@@ -1,143 +1,158 @@
 import {
-  Injectable,
-  ConflictException,
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
-
 import { InjectRepository } from '@nestjs/typeorm';
-
-import { Repository, QueryFailedError } from 'typeorm';
-
+import {
+  Repository,
+  QueryFailedError,
+  type FindOptionsWhere,
+  ILike,
+  LessThan,
+} from 'typeorm';
 import * as bcrypt from 'bcrypt';
-
 import { User } from './entities/user.entity';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { ManageUserDto } from './dto/manage-user.dto';
 import { Role } from '../common/enums/role.enum';
+import type { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
+import { UserQueryDto, page } from '../common/dto/list-query.dto';
+import { ensureDatabase } from '../database/ensure-database';
 
 @Injectable()
 export class UsersService {
-  private databaseInitialization?: Promise<void>;
-
   constructor(
-    @InjectRepository(User)
-    private readonly usersRepository: Repository<User>,
+    @InjectRepository(User) private readonly usersRepository: Repository<User>,
   ) {}
 
-  async findAll() {
-    await this.ensureDatabaseConnection();
-    const users = await this.usersRepository.find();
-
-    return users.map((user) => this.toResponse(user));
+  private connect() {
+    return ensureDatabase(this.usersRepository.manager.connection);
   }
 
-  async findOne(id: number) {
-    this.validateId(id);
-    await this.ensureDatabaseConnection();
+  private managedRole(actor: AuthenticatedUser): Role {
+    if (actor.role === Role.SUPER_ADMIN) return Role.ADMIN;
+    if (actor.role === Role.ADMIN) return Role.USER;
+    throw new ForbiddenException(
+      'User management is restricted to administrators',
+    );
+  }
 
+  async findAll(actor: AuthenticatedUser, query: UserQueryDto) {
+    const role = this.managedRole(actor);
+    if (query.role !== undefined && query.role !== role)
+      throw new ForbiddenException('You cannot manage this role');
+    await this.connect();
+    const base: FindOptionsWhere<User> = { role };
+    if (query.before) base.id = LessThan(query.before);
+    if (query.isActive !== undefined) base.isActive = query.isActive;
+    const search = query.search?.trim();
+    const where = search
+      ? [
+          { ...base, name: ILike('%' + search + '%') },
+          { ...base, email: ILike('%' + search + '%') },
+        ]
+      : base;
+    const rows = await this.usersRepository.find({
+      where,
+      order: { id: 'DESC' },
+      take: query.limit + 1,
+    });
+    return page(
+      rows.map((row) => this.toResponse(row)),
+      query.limit,
+    );
+  }
+
+  async findOne(id: number, actor: AuthenticatedUser) {
+    await this.connect();
     const user = await this.usersRepository.findOneBy({
       id,
+      role: this.managedRole(actor),
     });
-
-    if (!user) {
-      throw new NotFoundException(`User with ID ${id} not found`);
-    }
-
+    if (!user) throw new NotFoundException('User not found');
     return this.toResponse(user);
   }
 
-  private validateId(id: number): void {
-    if (!Number.isInteger(id) || id <= 0 || id > 2147483647) {
-      throw new BadRequestException('Invalid user ID');
-    }
+  async create(dto: CreateUserDto) {
+    return this.createWithRole(dto, Role.USER);
   }
 
-  async create(createUserDto: CreateUserDto) {
-    await this.ensureDatabaseConnection();
-    const { name, email, password } = createUserDto;
+  async createAdmin(dto: CreateUserDto, actor: AuthenticatedUser) {
+    if (actor.role !== Role.SUPER_ADMIN) throw new ForbiddenException();
+    return this.createWithRole(dto, Role.ADMIN);
+  }
 
-    const existingUser = await this.usersRepository.findOneBy({ email });
-
-    if (existingUser) {
-      throw new ConflictException('Email is already registered');
-    }
-
-    const hashedPassword = await this.hashPassword(password);
-
+  private async createWithRole(dto: CreateUserDto, role: Role) {
+    await this.connect();
+    const password = await this.hashPassword(dto.password);
     const user = this.usersRepository.create({
-      name,
-      email,
-      password: hashedPassword,
-      role: Role.USER,
+      name: dto.name,
+      email: dto.email,
+      password,
+      role,
     });
-
     try {
-      const savedUser = await this.usersRepository.save(user);
-
-      return this.toResponse(savedUser);
+      return this.toResponse(await this.usersRepository.save(user));
     } catch (error) {
       this.handleDatabaseError(error);
     }
   }
 
-  private async hashPassword(password: string): Promise<string> {
-    if (Buffer.byteLength(password, 'utf8') > 72) {
+  private async hashPassword(password: string) {
+    if (Buffer.byteLength(password, 'utf8') > 72)
       throw new BadRequestException('Password must not exceed 72 bytes');
-    }
-
     return bcrypt.hash(password, 12);
   }
 
-  async update(id: number, updateUserDto: UpdateUserDto) {
-    this.validateId(id);
-    await this.ensureDatabaseConnection();
+  async update(id: number, dto: ManageUserDto, actor: AuthenticatedUser) {
+    const role = this.managedRole(actor);
+    return this.updateWhere({ id, role }, dto);
+  }
 
+  async updateProfile(actor: AuthenticatedUser, dto: UpdateUserDto) {
+    if (actor.id === 0)
+      throw new ForbiddenException(
+        'Update the development super admin profile in .env',
+      );
+    return this.updateWhere({ id: actor.id, isActive: true }, dto);
+  }
+
+  private async updateWhere(where: FindOptionsWhere<User>, dto: ManageUserDto) {
+    await this.connect();
     const changes: Partial<User> = {};
-
-    if (updateUserDto.name !== undefined) {
-      changes.name = updateUserDto.name;
-    }
-
-    if (updateUserDto.email !== undefined) {
-      changes.email = updateUserDto.email;
-    }
-
-    if (updateUserDto.password !== undefined) {
-      changes.password = await this.hashPassword(updateUserDto.password);
-    }
-
-    if (Object.keys(changes).length === 0) {
+    if (dto.name !== undefined) changes.name = dto.name;
+    if (dto.email !== undefined) changes.email = dto.email;
+    if (dto.password !== undefined)
+      changes.password = await this.hashPassword(dto.password);
+    if (dto.isActive !== undefined) changes.isActive = dto.isActive;
+    if (!Object.keys(changes).length)
       throw new BadRequestException('No fields provided for update');
-    }
-
     try {
-      const result = await this.usersRepository.update(id, changes);
-
-      if (result.affected === 0) {
-        throw new NotFoundException(`User with ID ${id} not found`);
-      }
-
-      return this.findOne(id);
+      const result = await this.usersRepository.update(where, changes);
+      if (!result.affected) throw new NotFoundException('User not found');
+      const user = await this.usersRepository.findOneBy({
+        id: where.id as number,
+      });
+      if (!user) throw new NotFoundException('User not found');
+      return this.toResponse(user);
     } catch (error) {
       this.handleDatabaseError(error);
     }
   }
 
-  async remove(id: number): Promise<void> {
-    this.validateId(id);
-    await this.ensureDatabaseConnection();
-
-    const result = await this.usersRepository.delete(id);
-
-    if (result.affected === 0) {
-      throw new NotFoundException(`User with ID ${id} not found`);
-    }
+  async remove(id: number, actor: AuthenticatedUser): Promise<void> {
+    const role = this.managedRole(actor);
+    await this.connect();
+    const result = await this.usersRepository.delete({ id, role });
+    if (!result.affected) throw new NotFoundException('User not found');
   }
 
   async findByEmailWithPassword(email: string): Promise<User | null> {
-    await this.ensureDatabaseConnection();
+    await this.connect();
     return this.usersRepository
       .createQueryBuilder('user')
       .addSelect('user.password')
@@ -146,39 +161,9 @@ export class UsersService {
   }
 
   async findActiveById(id: number) {
-    await this.ensureDatabaseConnection();
-    const user = await this.usersRepository.findOneBy({
-      id,
-      isActive: true,
-    });
-
-    if (!user) {
-      return null;
-    }
-
-    return this.toResponse(user);
-  }
-
-  private async ensureDatabaseConnection(): Promise<void> {
-    const dataSource = this.usersRepository.manager.connection;
-
-    if (dataSource.isInitialized) {
-      return;
-    }
-
-    // Share the first connection attempt across concurrent requests.
-    // A later request retries if Postgres was unavailable at startup.
-    this.databaseInitialization ??= dataSource
-      .initialize()
-      .then(() => undefined)
-      .catch(() => {
-        throw new ServiceUnavailableException('Database is unavailable');
-      })
-      .finally(() => {
-        this.databaseInitialization = undefined;
-      });
-
-    await this.databaseInitialization;
+    await this.connect();
+    const user = await this.usersRepository.findOneBy({ id, isActive: true });
+    return user ? this.toResponse(user) : null;
   }
 
   private toResponse(user: User) {
@@ -194,16 +179,11 @@ export class UsersService {
   }
 
   private handleDatabaseError(error: unknown): never {
-    if (error instanceof QueryFailedError) {
-      const driverError = error.driverError as {
-        code?: string;
-      };
-
-      if (driverError.code === '23505') {
-        throw new ConflictException('Email is already registered');
-      }
-    }
-
+    if (
+      error instanceof QueryFailedError &&
+      (error.driverError as { code?: string }).code === '23505'
+    )
+      throw new ConflictException('Email is already registered');
     throw error;
   }
 }

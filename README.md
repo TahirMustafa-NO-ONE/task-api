@@ -23,7 +23,12 @@
 
 ## Description
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+Task management API with JWT authentication, role permissions, account management,
+task assignment, cursor pagination, search and filtering.
+
+See [FRONTEND_INTEGRATION.md](./FRONTEND_INTEGRATION.md) for the endpoint contract,
+permissions table, browser configuration, fetch example, and deployment steps.
+The running API serves its OpenAPI JSON document at `GET /docs`.
 
 ## Development super admin login
 

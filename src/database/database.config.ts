@@ -3,6 +3,7 @@ import { DataSourceOptions } from 'typeorm';
 import { join } from 'path';
 
 import { User } from '../users/entities/user.entity';
+import { Task } from '../task/entities/task.entity';
 
 export const getDatabaseOptions = (
   configService: ConfigService,
@@ -23,7 +24,7 @@ export const getDatabaseOptions = (
 
   database: configService.getOrThrow<string>('DB_DATABASE'),
 
-  entities: [User],
+  entities: [User, Task],
 
   migrations: [join(__dirname, 'migrations', '*{.ts,.js}')],
 

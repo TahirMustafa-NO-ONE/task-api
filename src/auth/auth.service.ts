@@ -13,6 +13,7 @@ import {
 
 @Injectable()
 export class AuthService {
+  private dummyHash?: Promise<string>;
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
@@ -38,13 +39,13 @@ export class AuthService {
 
     const user = await this.usersService.findByEmailWithPassword(email);
 
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException('Invalid email or password');
-    }
+    this.dummyHash ??= bcrypt.hash('invalid-account-dummy-password', 12);
+    const isPasswordValid = await bcrypt.compare(
+      password,
+      user?.password ?? (await this.dummyHash),
+    );
 
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-
-    if (!isPasswordValid) {
+    if (!user || !user.isActive || !isPasswordValid) {
       throw new UnauthorizedException('Invalid email or password');
     }
 

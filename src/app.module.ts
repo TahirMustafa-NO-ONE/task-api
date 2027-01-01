@@ -6,6 +6,9 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { UsersModule } from './users/users.module';
 import { getDatabaseOptions } from './database/database.config';
 import { AuthModule } from './auth/auth.module';
+import { TaskModule } from './task/task.module';
+import { HealthController } from './health.controller';
+import { ApiDocsController } from './api-docs.controller';
 
 @Module({
   imports: [
@@ -24,8 +27,9 @@ import { AuthModule } from './auth/auth.module';
     }),
     UsersModule,
     AuthModule,
+    TaskModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, HealthController, ApiDocsController],
   providers: [AppService],
 })
 export class AppModule {}
