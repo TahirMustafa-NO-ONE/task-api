@@ -161,6 +161,29 @@ export class UsersService {
         }
     }
 
+    async findByEmailWithPassword(
+        email: string,
+    ): Promise<User | null> {
+        return this.usersRepository
+            .createQueryBuilder('user')
+            .addSelect('user.password')
+            .where('user.email = :email', { email })
+            .getOne();
+    }
+
+    async findActiveById(id: number) {
+        const user = await this.usersRepository.findOneBy({
+            id,
+            isActive: true,
+        });
+
+        if (!user) {
+            return null;
+        }
+
+        return this.toResponse(user);
+    }
+
     private toResponse(user: User) {
         return {
             id: user.id,

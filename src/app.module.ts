@@ -5,6 +5,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { UsersModule } from './users/users.module';
 import { getDatabaseOptions } from './database/database.config';
+import { AuthModule } from './auth/auth.module';
 
 @Module({
   imports: [
@@ -16,7 +17,8 @@ import { getDatabaseOptions } from './database/database.config';
       inject: [ConfigService],
       useFactory: getDatabaseOptions,
     }),
-    UsersModule, 
+    UsersModule,
+    AuthModule, 
   ],
   controllers: [AppController],
   providers: [AppService],
